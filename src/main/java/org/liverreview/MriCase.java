@@ -13,7 +13,7 @@ import vtk.vtkTransform;
 import vtk.vtkTransformPolyDataFilter;
 
 record MriCase(NiftiVolume mri, Mesh reference, Mesh alignedMesh, Mesh referenceInModel,
-               SpatialTransform meshToRas, SpatialTransform rasToMesh) implements AutoCloseable {
+               SpatialTransform meshToRas, SpatialTransform rasToMesh, String alignmentIssue) implements AutoCloseable {
     static MriCase open(Path mriPath, Path maskPath, boolean assumeMillimetres,
                         Mesh generated, SpatialTransform meshToRas) throws IOException {
         if (java.nio.file.Files.isSameFile(mriPath, maskPath)) {
@@ -32,16 +32,21 @@ record MriCase(NiftiVolume mri, Mesh reference, Mesh alignedMesh, Mesh reference
                 throw new IOException("The liver mask is outside the MRI in physical space.");
             }
             if (meshToRas == null) {
-                return new MriCase(mri, reference, null, null, null, null);
+                return new MriCase(mri, reference, null, null, null, null, null);
             }
-            aligned = transform(generated.data(), meshToRas);
-            if (!overlaps(reference.bounds(), aligned.bounds())) {
-                throw new IOException("The transformed mesh and liver mask do not overlap. "
-                        + "Check the transform or open the MRI and mask without the mesh overlay.");
+            try {
+                aligned = transform(generated.data(), meshToRas);
+                if (!overlaps(reference.bounds(), aligned.bounds())) {
+                    throw new IOException("The transformed mesh and liver mask do not overlap. Check the transform.");
+                }
+                var inverse = meshToRas.inverse();
+                referenceInModel = transform(reference.data(), inverse);
+                return new MriCase(mri, reference, aligned, referenceInModel, meshToRas, inverse, null);
+            } catch (IOException error) {
+                closeMesh(aligned);
+                aligned = null;
+                return new MriCase(mri, reference, null, null, null, null, error.getMessage());
             }
-            var inverse = meshToRas.inverse();
-            referenceInModel = transform(reference.data(), inverse);
-            return new MriCase(mri, reference, aligned, referenceInModel, meshToRas, inverse);
         } catch (IOException | RuntimeException error) {
             closeMesh(referenceInModel);
             closeMesh(aligned);

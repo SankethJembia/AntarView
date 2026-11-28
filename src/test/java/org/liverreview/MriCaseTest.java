@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import edu.jhuapl.ses.vtkjavanativelibs.VtkNativeLibraries;
+import java.awt.geom.Rectangle2D;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -96,9 +97,57 @@ class MriCaseTest {
             Point marker = new Point(4, 3, 2);
             assertPoint(marker, review.rasToMesh().apply(review.meshToRas().apply(marker)));
             assertNotNull(slices.imageAt(Axis.Z, 78).mesh());
-            assertThrows(IOException.class, () -> MriCase.open(mri, mask, false, generated,
-                    SpatialTransform.identity()));
+            try (var unaligned = MriCase.open(mri, mask, false, generated, SpatialTransform.identity());
+                 var unalignedSlices = new MriSlices(unaligned)) {
+                assertFalse(unaligned.hasMeshAlignment());
+                assertTrue(unaligned.alignmentIssue().contains("do not overlap"));
+                assertFalse(unalignedSlices.imageAt(Axis.Z, 78).mask().getBounds2D().isEmpty());
+                assertNull(unalignedSlices.imageAt(Axis.Z, 78).mesh());
+            }
         }
+    }
+
+    @Test
+    void alignsIndividualFilesInAllThreeMriPlanes() throws Exception {
+        Path mri = nifti("source MRI.nii", false, 2, 1, 50);
+        Path mask = nifti("liver.nii.gz", true, 2, 1, 50);
+        Path mesh = Files.writeString(temporary.resolve("reconstruction.obj"), """
+                v 0 0 0
+                v 4 0 0
+                v 0 3 0
+                v 0 0 3
+                f 1 3 2
+                f 1 2 4
+                f 1 4 3
+                f 2 3 4
+                """);
+        Path matrix = Files.writeString(temporary.resolve("mesh-to-ras.txt"), """
+                0 -3 0 48.5
+                2 0 0 -27
+                0 0 -4 84
+                0 0 0 1
+                """);
+        var inputs = new MriCaseDialog.Inputs(mesh, mri, mask, false, matrix, false);
+        try (var generated = Mesh.open(inputs.mesh());
+             var review = MriCase.open(inputs.mri(), inputs.mask(), inputs.assumeMm(), generated, inputs.meshToRas());
+             var slices = new MriSlices(review)) {
+            assertTrue(review.hasMeshAlignment());
+            assertPoint(new Point(4, 3, 3), generated.bounds().max());
+            assertPoint(new Point(48.5, -19, 84), review.meshToRas().apply(new Point(4, 0, 0)));
+            assertPoint(new Point(39.5, -27, 84), review.meshToRas().apply(new Point(0, 3, 0)));
+            assertPoint(new Point(48.5, -27, 72), review.meshToRas().apply(new Point(0, 0, 3)));
+            assertSliceBounds(slices.imageAt(Axis.X, 44), -27, 78, 4, 6);
+            assertSliceBounds(slices.imageAt(Axis.Y, -23), 44, 78, 4.5, 6);
+            assertSliceBounds(slices.imageAt(Axis.Z, 78), 44, -27, 4.5, 4);
+        }
+    }
+
+    private static void assertSliceBounds(MriSlices.Slice slice, double x, double y, double width, double height) {
+        Rectangle2D bounds = slice.mesh().getBounds2D();
+        assertEquals(x, bounds.getX(), EPSILON);
+        assertEquals(y, bounds.getY(), EPSILON);
+        assertEquals(width, bounds.getWidth(), EPSILON);
+        assertEquals(height, bounds.getHeight(), EPSILON);
     }
 
     @Test

@@ -10,6 +10,7 @@ import java.awt.Font;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.awt.geom.Path2D;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
@@ -30,6 +31,7 @@ import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
 import javax.swing.JSlider;
 import javax.swing.JToggleButton;
@@ -71,6 +73,7 @@ final class AssessorWindow extends JFrame {
     private final JLabel distance = label("—", 21, true, TEAL);
     private final JLabel units = label("Model units", 13, false, MUTED);
     private final JLabel status = label("Open an STL or OBJ mesh to begin.", 13, false, MUTED);
+    private final JProgressBar progress = new JProgressBar();
     private final JCheckBox showReference = new JCheckBox("3D mask", true);
     private final JCheckBox showGenerated = new JCheckBox("3D mesh", true);
     private final JButton compare = new JButton("Confirm and compare");
@@ -107,7 +110,13 @@ final class AssessorWindow extends JFrame {
         mainView.add(modelView(), BorderLayout.CENTER);
         root.add(mainView, BorderLayout.CENTER);
         root.add(sidebar(), BorderLayout.EAST);
-        root.add(status, BorderLayout.SOUTH);
+        var statusBar = new JPanel(new BorderLayout(10, 0));
+        statusBar.setOpaque(false);
+        progress.setVisible(false);
+        progress.getAccessibleContext().setAccessibleName("Background operation progress");
+        statusBar.add(status, BorderLayout.CENTER);
+        statusBar.add(progress, BorderLayout.EAST);
+        root.add(statusBar, BorderLayout.SOUTH);
         setContentPane(root);
 
         sliceTimer.setRepeats(false);
@@ -276,18 +285,25 @@ final class AssessorWindow extends JFrame {
         if (inputs != null) {
             runBackground("Opening MRI case…", "Could not open MRI case", () -> loadCase(inputs), loaded -> {
                 displayMesh(loaded.mesh(), inputs.mesh());
-                displayMri(loaded.mriCase(), inputs.mri());
+                displayMri(loaded.mriCase(), inputs.mri(), loaded.transformIssue());
             });
         }
     }
 
-    private static LoadedCase loadCase(MriCaseDialog.Inputs inputs) throws java.io.IOException {
-        var transform = inputs.meshToRas();
+    private static LoadedCase loadCase(MriCaseDialog.Inputs inputs) throws IOException {
+        SpatialTransform transform = null;
+        String transformIssue = null;
+        try {
+            transform = inputs.meshToRas();
+        } catch (IOException error) {
+            transformIssue = "Could not use the selected mesh transform. " + error.getMessage();
+        }
+
         Mesh loaded = Mesh.open(inputs.mesh());
         try {
-            return new LoadedCase(loaded,
-                    MriCase.open(inputs.mri(), inputs.mask(), inputs.assumeMm(), loaded, transform));
-        } catch (java.io.IOException | RuntimeException error) {
+            return new LoadedCase(loaded, MriCase.open(inputs.mri(), inputs.mask(), inputs.assumeMm(),
+                    loaded, transform), transformIssue);
+        } catch (IOException | RuntimeException error) {
             loaded.close();
             throw error;
         }
@@ -323,6 +339,8 @@ final class AssessorWindow extends JFrame {
 
     private void setBusy(boolean value) {
         busy = value;
+        progress.setIndeterminate(busy);
+        progress.setVisible(busy);
         open.setEnabled(!busy);
         openCase.setEnabled(!busy);
         closeCase.setEnabled(!busy);
@@ -358,7 +376,7 @@ final class AssessorWindow extends JFrame {
         refreshSection();
     }
 
-    private void displayMri(MriCase loaded, Path path) {
+    private void displayMri(MriCase loaded, Path path, String transformIssue) {
         mriCase = loaded;
         try {
             mriPanel = new MriPanel(loaded, path.getFileName().toString(), this::trackMriCursor);
@@ -373,16 +391,22 @@ final class AssessorWindow extends JFrame {
         boolean linked = loaded.hasMeshAlignment();
         showReference.setVisible(linked);
         showGenerated.setVisible(linked);
-        compare.setVisible(linked);
         showReference.setSelected(true);
         showGenerated.setSelected(true);
         alignment.setText(linked ? "Preview · review all three planes" : "Mesh alignment unavailable");
+        String issue = transformIssue != null ? transformIssue : loaded.alignmentIssue();
+        alignment.setToolTipText(issue);
+        compare.setToolTipText(linked ? null : "A valid mesh-to-MRI transform is required.");
         meshDeviation.setText(" ");
         maskDeviation.setText(" ");
         mriControls.setVisible(true);
         refreshLayers();
-        status.setText(linked ? "Click the mesh or a slice to move the MRI cursor."
-                : "MRI and liver mask loaded. Choose a mesh transform to compare surfaces.");
+        if (linked) {
+            status.setText("Click the mesh or a slice to move the MRI cursor.");
+        } else {
+            status.setText(issue != null ? issue
+                    : "MRI and liver mask loaded. Choose a mesh transform to compare surfaces.");
+        }
     }
 
     private void clearMriCase() {
@@ -566,6 +590,6 @@ final class AssessorWindow extends JFrame {
         return numbers.format(value);
     }
 
-    private record LoadedCase(Mesh mesh, MriCase mriCase) {
+    private record LoadedCase(Mesh mesh, MriCase mriCase, String transformIssue) {
     }
 }
